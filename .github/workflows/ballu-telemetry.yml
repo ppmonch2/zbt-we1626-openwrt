@@ -1,0 +1,38 @@
+name: BALLU telemetry diagnostic
+on:
+  push:
+    branches: [feature/ballu-telemetry-diagnostics]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Build standalone diagnostic
+        run: |
+          set -eux
+          mkdir -p build/mbedtls artifact
+          curl -fL --retry 3 https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2 -o build/mbedtls.tar.bz2
+          echo 'a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6  build/mbedtls.tar.bz2' | sha256sum -c -
+          tar -xjf build/mbedtls.tar.bz2 -C build/mbedtls --strip-components=1
+          cp entware/mbedtls_config.h build/mbedtls/include/mbedtls/mbedtls_config.h
+          printf '#!/bin/sh\nexec zig cc -target mipsel-linux-musl -mcpu=mips32r2 -msoft-float "$@"\n' > build/cc
+          printf '#!/bin/sh\nexec zig ar "$@"\n' > build/ar
+          chmod +x build/cc build/ar
+          make -C build/mbedtls/library -j2 CC="$PWD/build/cc" AR="$PWD/build/ar" CFLAGS="-Os -ffunction-sections -fdata-sections" libmbedcrypto.a
+          build/cc -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -DHEATBRIDGE_MBEDTLS -Ibuild/mbedtls/include entware/telemetry_client.c build/mbedtls/library/libmbedcrypto.a -o artifact/heatbridge-syncleo-diagnostic
+          file artifact/heatbridge-syncleo-diagnostic
+          readelf -h artifact/heatbridge-syncleo-diagnostic
+          readelf -l artifact/heatbridge-syncleo-diagnostic > artifact/elf-segments.txt
+          ! grep -q INTERP artifact/elf-segments.txt
+          (cd artifact; sha256sum heatbridge-syncleo-diagnostic > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BALLU-telemetry-MIPS
+          path: artifact/
+          if-no-files-found: error
